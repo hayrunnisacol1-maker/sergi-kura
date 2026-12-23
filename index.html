@@ -107,8 +107,13 @@ nav #past{margin:0}
 .queueActions{display:flex;justify-content:flex-end;gap:10px;align-items:center;margin-top:20px}
 #saveQueue{padding:0 16px;height:42px;font-size:15px}
 @media(min-width:681px){form{width:min(94vw,616px)}}
+#sound{position:absolute;z-index:4;right:14px;top:14px;width:40px;height:40px;padding:0;border:1px solid #ffffff30;background:#142044;color:#ffda90;box-shadow:none;border-radius:50%}
+#sound[aria-pressed=true] .mute,#sound[aria-pressed=false] .waves{display:none}
+#sound:hover{background:#253763}
+@media(max-width:540px){#sound{width:34px;height:34px;right:6px;top:6px}header i{display:none}h1{font-size:min(8vw,38px)}}
 </style>
 <main>
+<button id="sound" type="button" aria-label="Sesi kapat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3z"/><path class="waves" d="M16 8q4 4 0 8M19 5q7 7 0 14"/><path class="mute" d="m16 9 6 6m0-6-6 6"/></svg></button>
 <div id="sky" aria-hidden="true"></div>
 <header><h1><i>✦</i>Kura Sahnesi<i>✦</i></h1></header>
 <canvas width="1200" height="1200" aria-hidden="true"></canvas>
@@ -288,12 +293,73 @@ main.insertBefore(overlay,form)
 const front=overlay.getContext('2d')
 let start=null,done=false
 const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches
+function createSounds(){
+ const button=document.querySelector('#sound')
+ let enabled=localStorage.getItem('sergi-kura.sound')!=='off',audio,bus
+ function update(){
+  button.title=enabled?'Sesi kapat':'Sesi aç'
+  button.setAttribute('aria-label',button.title)
+  button.setAttribute('aria-pressed',String(enabled))
+ }
+ function unlock(){
+  if(!enabled)return
+  try{
+   audio??=new (window.AudioContext||window.webkitAudioContext)()
+   audio.resume().catch(()=>{})
+   if(!bus){bus=audio.createGain();bus.connect(audio.destination)}
+  }catch{bus=null}
+ }
+ function stop(){
+  if(bus){bus.disconnect();bus=null}
+ }
+ function tone(at,hz,endHz,volume,length,type='sine'){
+  if(!bus)return
+  const osc=audio.createOscillator(),env=audio.createGain()
+  osc.type=type
+  osc.frequency.setValueAtTime(hz,at)
+  osc.frequency.exponentialRampToValueAtTime(endHz,at+length)
+  env.gain.setValueAtTime(0,at)
+  env.gain.linearRampToValueAtTime(volume,at+.003)
+  env.gain.exponentialRampToValueAtTime(.0001,at+length)
+  osc.connect(env);env.connect(bus)
+  osc.start(at);osc.stop(at+length+.01)
+ }
+ function spin(duration){
+  if(!bus)return
+  const now=audio.currentTime
+  for(let t=0,i=0;t<duration;i++){
+   const u=t/duration,speed=Math.sin(Math.PI*Math.pow(u,.76))
+   const pitch=450+speed*215+(i%4===0?105:0)
+   const gain=(.072+.032*speed)*(i%4===0?1:.72)
+   tone(now+t,pitch,pitch*.48,gain,.061,'triangle')
+   tone(now+t,pitch*3.8,pitch*2,.036,.025)
+   t+=.045+.115*(1-speed)**2
+  }
+ }
+ function chime(i=0){
+  if(!bus)return
+  const now=audio.currentTime,f=[659.26,783.99,880,987.77,1174.66][i%5]
+  tone(now,f,f,.16,.65)
+  tone(now,f*2.01,f*2,.048,.32)
+  tone(now+.075,f*1.5,f*1.5,.084,.56)
+ }
+ button.onclick=()=>{
+  enabled=!enabled
+  if(enabled){unlock();chime()}else stop()
+  update()
+  localStorage.setItem('sergi-kura.sound',enabled?'on':'off')
+ }
+ update()
+ return {unlock,spin,chime,stop}
+}
+const sounds=createSounds()
 form.onsubmit=async e=>{
  e.preventDefault()
  if(start!==null||form.inert)return
  if(!queue.names.length)return openQueue()
  try{
  form.inert=true
+ sounds.unlock()
  await prepareHand()
  const activeQueue=queue
  const response=await localRequest('/draws',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:activeQueue.names[0],range:Array.from(form.querySelectorAll('input[type=number]'),el=>el.valueAsNumber)})})
@@ -310,11 +376,11 @@ form.onsubmit=async e=>{
  numbers.replaceChildren(...wins.map(n=>{const b=document.createElement('b');b.className='pending';b.textContent=n;return b}))
  document.querySelector('#round').textContent=row.name?'✦  '+row.name+'  ✦':'✦'
  document.querySelector('h2').textContent=(wins.length===1?'Kazanan':'Kazananlar')
- start=performance.now();main.className='active';form.inert=true
+ start=performance.now();sounds.spin(reduced?1.5:3.1);main.className='active';form.inert=true
  }catch(err){form.inert=false;form.querySelector('output').value=err instanceof TypeError?'Sunucuya ulaşılamadı. Geçmişi kontrol edin.':err.message}
 }
 let cancelReveal=()=>{}
-again.onclick=()=>{cancelReveal();start=null;done=false;main.className='';form.inert=false;showQueue();(queue.names.length?form.querySelector('input'):editQueue).focus();numbers.replaceChildren()}
+again.onclick=()=>{sounds.stop();cancelReveal();start=null;done=false;main.className='';form.inert=false;showQueue();(queue.names.length?form.querySelector('input'):editQueue).focus();numbers.replaceChildren()}
 const colors=['#ffb217','#ff466e','#28cbd8','#966aff','#418aff']
 function oval(x,y,r,h,c,stroke=0){
  ctx.beginPath();ctx.ellipse(x,y,r,h,0,0,Math.PI*2)
@@ -453,10 +519,11 @@ async function prepareHand(){
 preview.onclick=async()=>{
  if(form.inert||start!==null)return
  form.inert=true
+ sounds.unlock()
  try{
   await prepareHand()
   form.querySelector('output').value=''
-  previewing=true;start=performance.now();main.className='active'
+  previewing=true;start=performance.now();sounds.spin(reduced?1.5:3.1);main.className='active'
  }catch(err){form.inert=false;form.querySelector('output').value=err.message}
 }
 function handLayer(grip,side){
@@ -574,8 +641,10 @@ function frame(now){
   done=true
   main.className='active show'
   numbers.scrollTop=0
+  let note=0
   cancelReveal=revealWinners(numbers.children,node=>{
    node.classList.remove('pending')
+   sounds.chime(note++)
    if(node.getBoundingClientRect().bottom>numbers.getBoundingClientRect().bottom)
     node.scrollIntoView({block:'nearest'})
   })
